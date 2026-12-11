@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Tarefas da Farmácia</title>
+<meta name="theme-color" content="#0f766e">
+<link rel="manifest" href="app.webmanifest">
+<link rel="icon" href="app-192.png">
+<link rel="apple-touch-icon" href="app-apple.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Tarefas">
+<link rel="stylesheet" href="estilo.css">
+<style>
+  #foco { background:#ecfdf5; border:2px solid var(--pri); border-radius:16px; padding:12px 10px 4px; margin-top:14px; }
+  #foco h2 { margin:0 4px 8px; color:var(--pri); }
+  #btnNova { position:fixed; left:14px; right:14px; bottom:calc(14px + env(safe-area-inset-bottom)); max-width:520px; margin:0 auto; padding:16px; font-size:18px; box-shadow:0 4px 14px rgba(0,0,0,.25); }
+  .fundo { position:fixed; inset:0; background:rgba(0,0,0,.45); display:flex; align-items:flex-end; justify-content:center; z-index:5; }
+  .folha { background:#fff; width:100%; max-width:520px; border-radius:18px 18px 0 0; padding:18px 16px calc(18px + env(safe-area-inset-bottom)); max-height:92vh; overflow:auto; }
+  .chips { display:flex; gap:8px; }
+  .chips button { flex:1; background:#e5e7eb; color:var(--txt); padding:10px 4px; }
+  .chips button.sel { background:var(--pri); color:#fff; }
+</style>
+</head>
+<body>
+<main>
+  <section class="card" id="telaLogin">
+    <h1>Tarefas da Farmácia</h1>
+    <label for="pin">Seu PIN</label>
+    <input id="pin" type="password" inputmode="numeric" autocomplete="off" placeholder="••••">
+    <div class="msg err" id="msgLogin"></div>
+    <button class="largo" id="btnEntrar">Entrar</button>
+  </section>
+
+  <section class="oculto" id="telaApp">
+    <div class="topo">
+      <div><h1 id="ola"></h1><p class="sub" id="placar"></p></div>
+      <div><button class="link" id="btnAtualizar">Atualizar</button><button class="link" id="btnSair">Sair</button></div>
+    </div>
+    <div class="msg err" id="msg"></div>
+    <div id="foco"></div>
+    <div id="listas"></div>
+    <button id="btnNova">+ Nova tarefa</button>
+  </section>
+</main>
+
+<div class="fundo oculto" id="modalNova">
+  <div class="folha">
+    <div class="topo"><h1>Nova tarefa</h1><button class="link" data-fechar>Fechar</button></div>
+    <label for="desc">O que precisa ser feito?</label>
+    <input id="desc" maxlength="200" placeholder="Ex.: Registrar temperatura da geladeira" autocomplete="off">
+    <p class="sub">Não escreva nomes nem dados de pacientes.</p>
+    <label>Prazo</label>
+    <div class="chips" id="chipsPrazo">
+      <button type="button" data-d="0">Hoje</button><button type="button" data-d="1">Amanhã</button><button type="button" data-d="7">Em 7 dias</button>
+    </div>
+    <input id="prazo" type="date" style="margin-top:8px" aria-label="Data do prazo">
+    <label>Prioridade</label>
+    <div class="chips" id="chipsPrio">
+      <button type="button" data-p="Alta">Alta</button><button type="button" data-p="Média">Média</button><button type="button" data-p="Baixa">Baixa</button>
+    </div>
+    <label for="rep">Repetir</label>
+    <select id="rep"><option value="Não">Não repete</option><option value="Diária">Todo dia</option><option value="Semanal">Toda semana</option><option value="Mensal">Todo mês</option></select>
+    <div class="msg err" id="msgNova"></div>
+    <button class="largo" id="btnSalvar">Salvar tarefa</button>
+  </div>
+</div>
+
+<div class="fundo oculto" id="modalAdiar">
+  <div class="folha">
+    <div class="topo"><h1>Adiar tarefa</h1><button class="link" data-fechar>Fechar</button></div>
+    <p class="desc" id="adiarDesc"></p>
+    <p class="sub" id="adiarVezes"></p>
+    <label for="novoPrazo">Nova data</label>
+    <input id="novoPrazo" type="date">
+    <label for="motivo">Por que vai adiar? (obrigatório)</label>
+    <textarea id="motivo" rows="3" maxlength="200"></textarea>
+    <div class="msg err" id="msgAdiar"></div>
+    <button class="largo" id="btnAdiar">Confirmar adiamento</button>
+  </div>
+</div>
+
+<script src="config.js"></script>
+<script>
+let pin = memoria.get('tarefas_pin') || '';
+let quadro = null, prio = 'Média', adiando = null, ocupado = false;
+
+async function entrar(digitado) {
+  const btn = $('btnEntrar');
+  if (!digitado) { $('msgLogin').textContent = 'Digite o PIN.'; return; }
+  btn.disabled = true; btn.textContent = 'Entrando…'; $('msgLogin').textContent = '';
+  try {
+    const q = await api('quadro', { pin: digitado });
+    pin = digitado; memoria.set('tarefas_pin', pin);
+    $('telaLogin').classList.add('oculto'); $('telaApp').classList.remove('oculto');
+    desenhar(q);
+  } catch (e) {
+    $('msgLogin').textContent = e.message;
+    if (/PIN incorreto/.test(e.message)) memoria.del('tarefas_pin');
+  } finally { btn.disabled = false; btn.textContent = 'Entrar'; }
+}
+
+function cartao(t) {
+  const feita = !!t.concluida;
+  const atrasada = !feita && t.prazo < quadro.hoje;
+  const quando = feita ? 'Concluída ' + t.concluidaHora
+    : atrasada ? `<span class="vermelho">Atrasada há ${t.diasAtraso} dia${t.diasAtraso > 1 ? 's' : ''}</span>`
+    : t.prazo === quadro.hoje ? 'Vence hoje' : 'Prazo ' + br(t.prazo);
+  const acoes = feita
+    ? (t.concluida === quadro.hoje ? `<button class="sec" data-a="desfazer">Desfazer</button>` : '')
+    : `<button data-a="concluir">✓ Concluir</button><button class="sec" data-a="adiar">Adiar</button>` +
+      `<button class="sec" data-a="focar">${t.foco ? '✕ Foco' : '★ Foco'}</button>`;
+  return `<div class="tarefa ${atrasada ? 'atrasada' : ''} ${feita ? 'feita' : ''}" data-id="${esc(t.id)}">
+    <div class="desc">${esc(t.desc)}</div>
+    <div class="info"><span>${quando}</span><span class="tag ${t.prio}">${t.prio}</span>
+      ${t.rep !== 'Não' ? `<span>↻ ${t.rep}</span>` : ''}
+      ${t.adiamentos ? `<span>Adiada ${t.adiamentos}x</span>` : ''}</div>
+    <div class="acoes">${acoes}</div></div>`;
+}
+
+function desenhar(q) {
+  quadro = q;
+  $('ola').textContent = q.nome ? 'Olá, ' + q.nome.split(' ')[0] + '!' : 'Olá!';
+  const feitas = q.feitasHoje.length + q.foco.filter(t => t.concluida).length;
+  const atrasadas = q.atrasadas.length + q.foco.filter(t => !t.concluida && t.prazo < q.hoje).length;
+  $('placar').textContent = `${feitas} concluída(s) hoje · ${atrasadas} atrasada(s)`;
+  $('foco').innerHTML = `<h2>★ Foco do dia (${q.foco.length}/${q.maxFoco})</h2>` +
+    (q.foco.length ? q.foco.map(cartao).join('') : '<p class="vazio">Escolha até 3 tarefas tocando em “★ Foco”. Comece por elas.</p>');
+  const secao = (titulo, l, classe) => l.length ? `<h2 class="${classe || ''}">${titulo} (${l.length})</h2>` + l.map(cartao).join('') : '';
+  $('listas').innerHTML = secao('Atrasadas', q.atrasadas, 'vermelho') + secao('Hoje', q.deHoje) +
+    secao('Próximas', q.proximas) + secao('Concluídas hoje', q.feitasHoje) ||
+    '<p class="vazio">Nenhuma outra tarefa por enquanto.</p>';
+}
+
+async function acao(nome, dados, botao) {
+  if (ocupado) return;
+  ocupado = true; if (botao) botao.disabled = true;
+  $('msg').textContent = '';
+  try { desenhar(await api(nome, Object.assign({ pin }, dados))); }
+  catch (e) { $('msg').textContent = e.message; window.scrollTo({ top: 0, behavior: 'smooth' }); }
+  finally { ocupado = false; if (botao) botao.disabled = false; }
+}
+
+$('telaApp').addEventListener('click', e => {
+  const b = e.target.closest('button[data-a]');
+  if (!b) return;
+  const id = b.closest('.tarefa').dataset.id;
+  const t = [].concat(quadro.foco, quadro.atrasadas, quadro.deHoje, quadro.proximas, quadro.feitasHoje).find(x => x.id === id);
+  if (b.dataset.a === 'adiar') return abrirAdiar(t);
+  if (b.dataset.a === 'focar') return acao('focar', { id, ligar: !t.foco }, b);
+  acao(b.dataset.a, { id }, b);
+});
+
+function marcar(grupo, botao) { $(grupo).querySelectorAll('button').forEach(x => x.classList.toggle('sel', x === botao)); }
+$('chipsPrazo').onclick = e => { const b = e.target.closest('button'); if (b) { $('prazo').value = diaMais(+b.dataset.d); marcar('chipsPrazo', b); } };
+$('prazo').onchange = () => marcar('chipsPrazo', null);
+$('chipsPrio').onclick = e => { const b = e.target.closest('button'); if (b) { prio = b.dataset.p; marcar('chipsPrio', b); } };
+
+$('btnNova').onclick = () => {
+  $('desc').value = ''; $('rep').value = 'Não'; $('msgNova').textContent = '';
+  $('prazo').value = diaMais(0); marcar('chipsPrazo', $('chipsPrazo').children[0]);
+  prio = 'Média'; marcar('chipsPrio', $('chipsPrio').children[1]);
+  $('modalNova').classList.remove('oculto'); $('desc').focus();
+};
+
+async function enviarModal(botao, msg, modal, nome, dados) {
+  const rotulo = botao.textContent;
+  botao.disabled = true; botao.textContent = 'Salvando…'; $(msg).textContent = '';
+  try { desenhar(await api(nome, Object.assign({ pin }, dados))); $(modal).classList.add('oculto'); }
+  catch (e) { $(msg).textContent = e.message; }
+  finally { botao.disabled = false; botao.textContent = rotulo; }
+}
+$('btnSalvar').onclick = () => enviarModal($('btnSalvar'), 'msgNova', 'modalNova', 'criar',
+  { desc: $('desc').value, prazo: $('prazo').value, prio, rep: $('rep').value });
+
+function abrirAdiar(t) {
+  adiando = t;
+  $('adiarDesc').textContent = t.desc;
+  $('adiarVezes').textContent = t.adiamentos ? `Essa tarefa já foi adiada ${t.adiamentos} vez(es).` : '';
+  const base = t.prazo > quadro.hoje ? t.prazo : quadro.hoje;
+  $('novoPrazo').min = diaMais(1, base); $('novoPrazo').value = diaMais(1, base);
+  $('motivo').value = ''; $('msgAdiar').textContent = '';
+  $('modalAdiar').classList.remove('oculto');
+}
+$('btnAdiar').onclick = () => enviarModal($('btnAdiar'), 'msgAdiar', 'modalAdiar', 'adiar',
+  { id: adiando.id, prazo: $('novoPrazo').value, motivo: $('motivo').value });
+
+document.querySelectorAll('[data-fechar]').forEach(b => b.onclick = () => b.closest('.fundo').classList.add('oculto'));
+$('btnEntrar').onclick = () => entrar($('pin').value.trim());
+$('pin').onkeydown = e => { if (e.key === 'Enter') entrar($('pin').value.trim()); };
+$('btnAtualizar').onclick = () => acao('quadro', {}, $('btnAtualizar'));
+$('btnSair').onclick = () => { memoria.del('tarefas_pin'); location.reload(); };
+// Ao voltar para o app, atualiza (o dia pode ter virado)
+document.addEventListener('visibilitychange', () => { if (!document.hidden && quadro) acao('quadro', {}); });
+if (pin) entrar(pin);
+</script>
+</body>
+</html>
